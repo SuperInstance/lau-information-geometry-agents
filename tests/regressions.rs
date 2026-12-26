@@ -112,3 +112,15 @@ fn averaging_merging_and_guards() {
     assert!(natural_gradient(&DMatrix::zeros(2, 2), &[1.0, 1.0])[0].is_nan());
     assert!(CategoricalManifold::new(0).dimension() == 1);
 }
+
+#[test]
+fn a_nan_outcome_has_no_probability() {
+    use lau_information_geometry_agents::*;
+    let theta = ManifoldPoint::new(vec![0.0]);
+    let poisson = PoissonManifold::new();
+    let categorical = CategoricalManifold::new(2);
+    for m in [&poisson as &dyn StatisticalManifold, &categorical] {
+        assert!(m.pdf(f64::NAN, &theta).is_nan());
+        assert!(m.log_pdf(f64::NAN, &theta).is_nan());
+    }
+}

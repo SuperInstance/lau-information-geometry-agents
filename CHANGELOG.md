@@ -4,6 +4,7 @@
 
 Breaking: several answers and three signatures change.
 
+- Categorical and Poisson `pdf` and `log_pdf` are NaN for a NaN outcome.
 - Christoffel symbols are rank three (`Vec<DMatrix>`), not summed into a matrix;
   parallel transport uses the indices.
 - Normal Fisher-Rao distance is the hyperbolic distance.

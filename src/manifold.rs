@@ -192,6 +192,9 @@ impl StatisticalManifold for CategoricalManifold {
     }
 
     fn pdf(&self, x: f64, theta: &ManifoldPoint) -> f64 {
+        if x.is_nan() {
+            return f64::NAN;
+        }
         let probs = self.to_probs(theta);
         // Class i covers [i, i + 1).
         let idx = x as usize;
@@ -203,6 +206,9 @@ impl StatisticalManifold for CategoricalManifold {
     }
 
     fn log_pdf(&self, x: f64, theta: &ManifoldPoint) -> f64 {
+        if x.is_nan() {
+            return f64::NAN;
+        }
         let probs = self.to_probs(theta);
         let idx = x as usize;
         if x >= 0.0 && idx < probs.len() && probs[idx] > 0.0 {
@@ -327,6 +333,9 @@ impl StatisticalManifold for PoissonManifold {
     }
 
     fn pdf(&self, x: f64, theta: &ManifoldPoint) -> f64 {
+        if x.is_nan() {
+            return f64::NAN;
+        }
         let k = x.round() as i64;
         if k < 0 {
             return 0.0;
@@ -336,6 +345,9 @@ impl StatisticalManifold for PoissonManifold {
     }
 
     fn log_pdf(&self, x: f64, theta: &ManifoldPoint) -> f64 {
+        if x.is_nan() {
+            return f64::NAN;
+        }
         let k = x.round() as i64;
         if k < 0 {
             return f64::NEG_INFINITY;
