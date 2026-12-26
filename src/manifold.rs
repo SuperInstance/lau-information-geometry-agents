@@ -16,12 +16,12 @@ impl NormalManifold {
 
     /// Extract μ from θ
     pub fn mu(theta: &ManifoldPoint) -> f64 {
-        theta.theta[0]
+        at(theta, 0)
     }
 
     /// Extract σ from θ (stored as log σ)
     pub fn sigma(theta: &ManifoldPoint) -> f64 {
-        theta.theta[1].exp()
+        at(theta, 1).exp()
     }
 
     /// Create θ from (μ, σ)
@@ -70,10 +70,7 @@ impl StatisticalManifold for NormalManifold {
         // Fisher info for (μ, log σ) parameterization:
         // g_μμ = 1/σ², g_μ,logσ = 0, g_{logσ,logσ} = 2
         let sigma = Self::sigma(theta);
-        DMatrix::from_row_slice(2, 2, &[
-            1.0 / (sigma * sigma), 0.0,
-            0.0, 2.0,
-        ])
+        DMatrix::from_row_slice(2, 2, &[1.0 / (sigma * sigma), 0.0, 0.0, 2.0])
     }
 
     fn valid_params(&self, _theta: &ManifoldPoint) -> bool {
@@ -94,11 +91,14 @@ impl DiagonalNormalManifold {
     }
 
     pub fn mu(&self, theta: &ManifoldPoint) -> DVector<f64> {
-        DVector::from_vec(theta.theta[..self.k].to_vec())
+        DVector::from_iterator(
+            self.k.min(4096),
+            (0..self.k.min(4096)).map(|i| at(theta, i)),
+        )
     }
 
     pub fn sigma(&self, theta: &ManifoldPoint) -> DVector<f64> {
-        DVector::from_vec(theta.theta[self.k..].iter().map(|&x| x.exp()).collect())
+        DVector::from_vec(theta.theta.iter().skip(self.k).map(|x| x.exp()).collect())
     }
 
     pub fn params_from_means_cov(&self, mu: &[f64], sigma: &[f64]) -> ManifoldPoint {
@@ -110,32 +110,37 @@ impl DiagonalNormalManifold {
 
 impl StatisticalManifold for DiagonalNormalManifold {
     fn dimension(&self) -> usize {
-        2 * self.k
+        self.k.saturating_mul(2)
     }
 
     fn pdf(&self, x: f64, theta: &ManifoldPoint) -> f64 {
-        // Treat x as scalar applied to first dimension for simplicity
-        let mu = theta.theta[0];
-        let sigma = theta.theta[self.k].exp();
+        // `x` is one number: a density exists only for k = 1.
+        if self.k != 1 {
+            return f64::NAN;
+        }
+        let mu = at(theta, 0);
+        let sigma = at(theta, 1).exp();
         let z = (x - mu) / sigma;
         (-0.5 * z * z - 0.5 * (2.0 * std::f64::consts::PI).ln() - sigma.ln()).exp()
     }
 
     fn score(&self, x: f64, theta: &ManifoldPoint) -> Vec<f64> {
-        let mut s = vec![0.0; 2 * self.k];
-        let mu = theta.theta[0];
-        let sigma = theta.theta[self.k].exp();
-        let diff = x - mu;
-        s[0] = diff / (sigma * sigma);
-        s[self.k] = diff * diff / (sigma * sigma) - 1.0;
-        s
+        if self.k != 1 {
+            return vec![f64::NAN; self.dimension().min(4096)];
+        }
+        let sigma = at(theta, 1).exp();
+        let diff = x - at(theta, 0);
+        vec![diff / (sigma * sigma), diff * diff / (sigma * sigma) - 1.0]
     }
 
     fn fisher_information(&self, theta: &ManifoldPoint) -> DMatrix<f64> {
-        let n = 2 * self.k;
+        let n = self.dimension();
+        if theta.theta.len() != n || n > 4096 {
+            return DMatrix::from_element(1, 1, f64::NAN);
+        }
         let mut g = DMatrix::zeros(n, n);
         for i in 0..self.k {
-            let sigma_i = theta.theta[self.k + i].exp();
+            let sigma_i = at(theta, self.k + i).exp();
             g[(i, i)] = 1.0 / (sigma_i * sigma_i);
             g[(self.k + i, self.k + i)] = 2.0;
         }
@@ -143,7 +148,7 @@ impl StatisticalManifold for DiagonalNormalManifold {
     }
 
     fn valid_params(&self, theta: &ManifoldPoint) -> bool {
-        theta.theta.len() == 2 * self.k
+        theta.theta.len() == self.dimension()
     }
 }
 
@@ -156,12 +161,17 @@ pub struct CategoricalManifold {
 
 impl CategoricalManifold {
     pub fn new(k: usize) -> Self {
-        assert!(k >= 2);
-        Self { k }
+        // Fewer than two classes is not a categorical distribution.
+        Self {
+            k: k.clamp(2, 4096),
+        }
     }
 
     /// Convert parameters to probabilities via softmax
     pub fn to_probs(&self, theta: &ManifoldPoint) -> Vec<f64> {
+        if theta.theta.len().checked_add(1) != Some(self.k) {
+            return vec![f64::NAN; self.k.min(4096)];
+        }
         let mut eta = theta.theta.clone();
         eta.push(0.0); // anchor last class at 0
         let max_eta = eta.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
@@ -172,19 +182,23 @@ impl CategoricalManifold {
 
     /// Create uniform parameters
     pub fn uniform_params(&self) -> ManifoldPoint {
-        ManifoldPoint::new(vec![0.0; self.k - 1])
+        ManifoldPoint::new(vec![0.0; self.k.clamp(1, 4096) - 1])
     }
 }
 
 impl StatisticalManifold for CategoricalManifold {
     fn dimension(&self) -> usize {
-        self.k - 1
+        self.k.saturating_sub(1)
     }
 
     fn pdf(&self, x: f64, theta: &ManifoldPoint) -> f64 {
+        if x.is_nan() {
+            return f64::NAN;
+        }
         let probs = self.to_probs(theta);
+        // Class i covers [i, i + 1).
         let idx = x as usize;
-        if idx < probs.len() {
+        if x >= 0.0 && idx < probs.len() {
             probs[idx]
         } else {
             0.0
@@ -192,9 +206,12 @@ impl StatisticalManifold for CategoricalManifold {
     }
 
     fn log_pdf(&self, x: f64, theta: &ManifoldPoint) -> f64 {
+        if x.is_nan() {
+            return f64::NAN;
+        }
         let probs = self.to_probs(theta);
         let idx = x as usize;
-        if idx < probs.len() && probs[idx] > 0.0 {
+        if x >= 0.0 && idx < probs.len() && probs[idx] > 0.0 {
             probs[idx].ln()
         } else {
             f64::NEG_INFINITY
@@ -203,28 +220,21 @@ impl StatisticalManifold for CategoricalManifold {
 
     fn score(&self, x: f64, theta: &ManifoldPoint) -> Vec<f64> {
         let probs = self.to_probs(theta);
-        let k = x as usize;
-        let mut s = vec![0.0; self.k - 1];
-        for i in 0..self.k - 1 {
-            s[i] = if k == i { 1.0 - probs[i] } else { -probs[i] };
+        let n = self.dimension().min(4095);
+        if !(x >= 0.0 && x < self.k as f64) {
+            return vec![f64::NAN; n];
         }
-        s
+        let k = x as usize;
+        (0..n)
+            .map(|i| if k == i { 1.0 } else { 0.0 } - probs[i])
+            .collect()
     }
 
+    /// In logit coordinates: `diag(p) - p p^T` over the first k-1 classes.
     fn fisher_information(&self, theta: &ManifoldPoint) -> DMatrix<f64> {
-        let probs = self.to_probs(theta);
-        let n = self.k - 1;
-        let mut g = DMatrix::zeros(n, n);
-        for i in 0..n {
-            for j in 0..n {
-                if i == j {
-                    g[(i, j)] = 1.0 / probs[i] + 1.0 / probs[self.k - 1];
-                } else {
-                    g[(i, j)] = 1.0 / probs[self.k - 1];
-                }
-            }
-        }
-        g
+        let p = self.to_probs(theta);
+        let n = self.dimension().min(4095);
+        DMatrix::from_fn(n, n, |i, j| (if i == j { p[i] } else { 0.0 }) - p[i] * p[j])
     }
 
     fn valid_params(&self, theta: &ManifoldPoint) -> bool {
@@ -242,7 +252,7 @@ impl ExponentialManifold {
     }
 
     pub fn lambda(theta: &ManifoldPoint) -> f64 {
-        theta.theta[0].exp()
+        at(theta, 0).exp()
     }
 
     pub fn params(lambda: f64) -> ManifoldPoint {
@@ -303,7 +313,7 @@ impl PoissonManifold {
     }
 
     pub fn lambda(theta: &ManifoldPoint) -> f64 {
-        theta.theta[0].exp()
+        at(theta, 0).exp()
     }
 
     pub fn params(lambda: f64) -> ManifoldPoint {
@@ -323,6 +333,9 @@ impl StatisticalManifold for PoissonManifold {
     }
 
     fn pdf(&self, x: f64, theta: &ManifoldPoint) -> f64 {
+        if x.is_nan() {
+            return f64::NAN;
+        }
         let k = x.round() as i64;
         if k < 0 {
             return 0.0;
@@ -332,6 +345,9 @@ impl StatisticalManifold for PoissonManifold {
     }
 
     fn log_pdf(&self, x: f64, theta: &ManifoldPoint) -> f64 {
+        if x.is_nan() {
+            return f64::NAN;
+        }
         let k = x.round() as i64;
         if k < 0 {
             return f64::NEG_INFINITY;
@@ -342,11 +358,11 @@ impl StatisticalManifold for PoissonManifold {
 
     fn score(&self, x: f64, theta: &ManifoldPoint) -> Vec<f64> {
         let lambda = Self::lambda(theta);
-        vec![x / lambda - 1.0]
+        vec![x.round() - lambda]
     }
 
-    fn fisher_information(&self, _theta: &ManifoldPoint) -> DMatrix<f64> {
-        DMatrix::from_row_slice(1, 1, &[1.0])
+    fn fisher_information(&self, theta: &ManifoldPoint) -> DMatrix<f64> {
+        DMatrix::from_row_slice(1, 1, &[Self::lambda(theta)])
     }
 
     fn valid_params(&self, _theta: &ManifoldPoint) -> bool {
@@ -357,6 +373,8 @@ impl StatisticalManifold for PoissonManifold {
 fn ln_factorial(n: i64) -> f64 {
     if n <= 1 {
         0.0
+    } else if n > 256 {
+        ln_gamma(n as f64 + 1.0)
     } else {
         (1..=n).map(|i| (i as f64).ln()).sum()
     }
@@ -372,11 +390,11 @@ impl BetaManifold {
     }
 
     pub fn alpha(theta: &ManifoldPoint) -> f64 {
-        theta.theta[0].exp()
+        at(theta, 0).exp()
     }
 
     pub fn beta(theta: &ManifoldPoint) -> f64 {
-        theta.theta[1].exp()
+        at(theta, 1).exp()
     }
 
     pub fn params(alpha: f64, beta: f64) -> ManifoldPoint {
@@ -424,8 +442,8 @@ impl StatisticalManifold for BetaManifold {
         let psi_b = digamma(b);
         let psi_ab = digamma(a + b);
         vec![
-            a * (psi_a - psi_ab + x.ln()),
-            b * (psi_b - psi_ab + (1.0 - x).ln()),
+            a * (psi_ab - psi_a + x.ln()),
+            b * (psi_ab - psi_b + (1.0 - x).ln()),
         ]
     }
 
@@ -438,10 +456,7 @@ impl StatisticalManifold for BetaManifold {
         let g11 = a * a * (psi1_a - psi1_ab);
         let g22 = b * b * (psi1_b - psi1_ab);
         let g12 = -a * b * psi1_ab;
-        DMatrix::from_row_slice(2, 2, &[
-            g11, g12,
-            g12, g22,
-        ])
+        DMatrix::from_row_slice(2, 2, &[g11, g12, g12, g22])
     }
 
     fn valid_params(&self, theta: &ManifoldPoint) -> bool {
@@ -468,7 +483,8 @@ fn ln_gamma(x: f64) -> f64 {
         1.5056327351493116e-7,
     ];
     if x < 0.5 {
-        return std::f64::consts::PI / ((std::f64::consts::PI * x).sin() * ln_gamma(1.0 - x));
+        // Reflection: ln G(x) = ln(pi / sin(pi x)) - ln G(1 - x).
+        return (std::f64::consts::PI / (std::f64::consts::PI * x).sin()).ln() - ln_gamma(1.0 - x);
     }
     let x = x - 1.0;
     let a = coefs[0];
@@ -484,7 +500,7 @@ fn ln_gamma(x: f64) -> f64 {
 
 /// Digamma function ψ(x) = d/dx ln Γ(x)
 fn digamma(x: f64) -> f64 {
-    if x < 6.0 {
+    if x < 10.0 {
         return digamma(x + 1.0) - 1.0 / x;
     }
     // Asymptotic expansion
@@ -497,7 +513,7 @@ fn digamma(x: f64) -> f64 {
 
 /// Trigamma function ψ₁(x) = d²/dx² ln Γ(x)
 fn trigamma(x: f64) -> f64 {
-    if x < 6.0 {
+    if x < 10.0 {
         return trigamma(x + 1.0) + 1.0 / (x * x);
     }
     let inv_x = 1.0 / x;
@@ -517,11 +533,11 @@ impl GammaManifold {
     }
 
     pub fn alpha(theta: &ManifoldPoint) -> f64 {
-        theta.theta[0].exp()
+        at(theta, 0).exp()
     }
 
     pub fn beta(theta: &ManifoldPoint) -> f64 {
-        theta.theta[1].exp()
+        at(theta, 1).exp()
     }
 
     pub fn params(alpha: f64, beta: f64) -> ManifoldPoint {
@@ -562,10 +578,7 @@ impl StatisticalManifold for GammaManifold {
     fn score(&self, x: f64, theta: &ManifoldPoint) -> Vec<f64> {
         let a = Self::alpha(theta);
         let b = Self::beta(theta);
-        vec![
-            a * (digamma(a) - b.ln() + x.ln()),
-            b * (a / b - x),
-        ]
+        vec![a * (b.ln() - digamma(a) + x.ln()), b * (a / b - x)]
     }
 
     fn fisher_information(&self, theta: &ManifoldPoint) -> DMatrix<f64> {
@@ -573,15 +586,23 @@ impl StatisticalManifold for GammaManifold {
         let _b = Self::beta(theta);
         let g11 = a * a * trigamma(a);
         let g22 = a; // β*β * (α/β²) = α
-        DMatrix::from_row_slice(2, 2, &[
-            g11, -a,  // cross term in (log α, log β) coords
-            -a, g22,
-        ])
+        DMatrix::from_row_slice(
+            2,
+            2,
+            &[
+                g11, -a, // cross term in (log α, log β) coords
+                -a, g22,
+            ],
+        )
     }
 
     fn valid_params(&self, theta: &ManifoldPoint) -> bool {
         Self::alpha(theta) > 0.0 && Self::beta(theta) > 0.0
     }
+}
+
+fn at(theta: &ManifoldPoint, i: usize) -> f64 {
+    theta.theta.get(i).copied().unwrap_or(f64::NAN)
 }
 
 #[cfg(test)]
@@ -594,9 +615,17 @@ mod tests {
         let m = NormalManifold;
         let theta = NormalManifold::params(0.0, 1.0);
         let p0 = m.pdf(0.0, &theta);
-        assert_relative_eq!(p0, 1.0 / (2.0 * std::f64::consts::PI).sqrt(), max_relative = 1e-6);
+        assert_relative_eq!(
+            p0,
+            1.0 / (2.0 * std::f64::consts::PI).sqrt(),
+            max_relative = 1e-6
+        );
         // Actually, exp(-0) / (sqrt(2π)·1) = 1/sqrt(2π)
-        assert_relative_eq!(p0, 1.0 / (2.0 * std::f64::consts::PI).sqrt(), max_relative = 1e-10);
+        assert_relative_eq!(
+            p0,
+            1.0 / (2.0 * std::f64::consts::PI).sqrt(),
+            max_relative = 1e-10
+        );
     }
 
     #[test]
@@ -651,9 +680,17 @@ mod tests {
         let m = ExponentialManifold;
         let theta = ExponentialManifold::params(1.0);
         assert_relative_eq!(m.pdf(0.0, &theta), 1.0, max_relative = 1e-10);
-        assert_relative_eq!(m.pdf(1.0, &theta), 1.0 / std::f64::consts::E, max_relative = 1e-6);
+        assert_relative_eq!(
+            m.pdf(1.0, &theta),
+            1.0 / std::f64::consts::E,
+            max_relative = 1e-6
+        );
         // 1/ e ≈ 0.3679
-        assert_relative_eq!(m.pdf(1.0, &theta), 1.0 / std::f64::consts::E, max_relative = 1e-10);
+        assert_relative_eq!(
+            m.pdf(1.0, &theta),
+            1.0 / std::f64::consts::E,
+            max_relative = 1e-10
+        );
     }
 
     #[test]
@@ -669,7 +706,8 @@ mod tests {
         let m = PoissonManifold;
         let theta = PoissonManifold::params(5.0);
         let g = m.fisher_information(&theta);
-        assert_relative_eq!(g[(0, 0)], 1.0, max_relative = 1e-10);
+        // In theta = ln(lambda) the information is lambda.
+        assert_relative_eq!(g[(0, 0)], 5.0, max_relative = 1e-10);
     }
 
     #[test]

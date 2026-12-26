@@ -13,15 +13,12 @@ use nalgebra::DMatrix;
 /// The theorem states: the only Riemannian metric on the statistical manifold
 /// that is invariant under all Markov morphisms (coarse-graining maps) is the
 /// Fisher information metric, up to a positive constant multiple.
-pub fn verify_chentsov(
-    fisher: &DMatrix<f64>,
-    candidate: &DMatrix<f64>,
-    tolerance: f64,
-) -> bool {
+pub fn verify_chentsov(fisher: &DMatrix<f64>, candidate: &DMatrix<f64>, tolerance: f64) -> bool {
     // The candidate should be proportional to Fisher
     // i.e., candidate = c * fisher for some c > 0
     let n = fisher.nrows();
-    if candidate.nrows() != n || candidate.ncols() != n {
+    use crate::fisher_metric::finite;
+    if fisher.ncols() != n || candidate.shape() != (n, n) || !finite(fisher) || !finite(candidate) {
         return false;
     }
 
@@ -71,31 +68,25 @@ impl MarkovMorphism {
         }
     }
 
-    /// Coarse-graining: merge categories i and j into one
+    /// The (n-1) x n map that adds the probability of class `j` to class `i`.
+    /// A single NaN if `i == j`, either is out of range, or `n > 4096`.
     pub fn merge_categories(n: usize, i: usize, j: usize) -> Self {
-        let m = n - 1;
-        let mut mat = DMatrix::zeros(m, n);
-        let mut row = 0;
-        let mut _col = 0;
-        let mut merged_row = 0;
+        if i == j || i >= n || j >= n || n > 4096 {
+            return Self::new(DMatrix::from_element(1, 1, f64::NAN));
+        }
+        let row = |k: usize| if k < j { k } else { k - 1 };
+        let mut mat = DMatrix::zeros(n - 1, n);
         for k in 0..n {
-            if k == j {
-                // Add to the merged row
-                mat[(merged_row, k)] = 0.5;
-            } else {
-                mat[(row, k)] = 1.0;
-                if k == i {
-                    mat[(row, j)] = 0.5;
-                    merged_row = row;
-                }
-                row += 1;
-            }
+            mat[(row(if k == j { i } else { k }), k)] = 1.0;
         }
         Self { matrix: mat }
     }
 
     /// Permutation morphism
     pub fn permutation(n: usize, perm: &[usize]) -> Self {
+        if n > 4096 || perm.len() != n || perm.iter().any(|&j| j >= n) {
+            return Self::new(DMatrix::from_element(1, 1, f64::NAN));
+        }
         let mut mat = DMatrix::zeros(n, n);
         for (i, &j) in perm.iter().enumerate() {
             mat[(i, j)] = 1.0;
@@ -103,22 +94,26 @@ impl MarkovMorphism {
         Self { matrix: mat }
     }
 
-    /// Verify invariance of Fisher metric under this morphism.
-    /// The Fisher metric transforms as: g' = T g T^T (pushed forward)
-    pub fn verify_fisher_invariance(
-        &self,
-        fisher: &DMatrix<f64>,
-    ) -> bool {
-        let transformed = &self.matrix * fisher * &self.matrix.transpose();
-        // For the categorical manifold, the Fisher metric in probability coordinates is:
-        // g_{ij} = δ_{ij}/p_i + 1/p_K
-        // After transformation, this should give the Fisher metric on the new simplex
-        // We just check that the transformed metric is positive definite
-        crate::fisher_metric::is_positive_definite(&transformed)
+    /// True only when this is a permutation and `M G M^T` is positive definite.
+    /// Invariance under other Markov maps is not tested, so it is not claimed.
+    pub fn verify_fisher_invariance(&self, fisher: &DMatrix<f64>) -> bool {
+        let m = &self.matrix;
+        let ones = |v: &mut dyn Iterator<Item = &f64>| {
+            let v: Vec<f64> = v.copied().collect();
+            v.iter().all(|&x| x == 0.0 || x == 1.0) && v.iter().sum::<f64>() == 1.0
+        };
+        m.is_square()
+            && fisher.shape() == m.shape()
+            && m.row_iter().all(|r| ones(&mut r.iter()))
+            && m.column_iter().all(|c| ones(&mut c.iter()))
+            && crate::fisher_metric::is_positive_definite(&(m * fisher * m.transpose()))
     }
 
     /// Apply morphism to a probability vector
     pub fn apply(&self, probs: &[f64]) -> Vec<f64> {
+        if probs.len() != self.matrix.ncols() {
+            return vec![f64::NAN; self.matrix.nrows()];
+        }
         let v = DVector::from_vec(probs.to_vec());
         let result = &self.matrix * v;
         result.iter().cloned().collect()
@@ -135,6 +130,9 @@ pub struct InformationGeometryAxioms;
 impl InformationGeometryAxioms {
     /// Verify that a metric satisfies the basic axioms.
     pub fn verify_basic(fisher: &DMatrix<f64>) -> Vec<String> {
+        if !fisher.is_square() {
+            return vec!["Not square".to_string()];
+        }
         let mut violations = Vec::new();
 
         // 1. Symmetry
@@ -163,10 +161,7 @@ impl InformationGeometryAxioms {
 
     /// Verify Chentsov uniqueness: given a second metric, check if it's
     /// proportional to Fisher (the only possibility under Chentsov's theorem).
-    pub fn verify_uniqueness(
-        fisher: &DMatrix<f64>,
-        other: &DMatrix<f64>,
-    ) -> UniquenessResult {
+    pub fn verify_uniqueness(fisher: &DMatrix<f64>, other: &DMatrix<f64>) -> UniquenessResult {
         let proportional = verify_chentsov(fisher, other, 0.01);
         UniquenessResult {
             is_proportional: proportional,

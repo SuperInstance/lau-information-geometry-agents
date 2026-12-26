@@ -13,42 +13,16 @@ pub trait FisherRaoDistance: StatisticalManifold {
     fn fisher_rao_distance(&self, theta1: &ManifoldPoint, theta2: &ManifoldPoint) -> f64;
 }
 
-/// Closed-form Fisher-Rao distance for univariate Normal distributions.
-/// d_FR(N(μ₁,σ₁²), N(μ₂,σ₂²)) = √2 · arccos(η₁ᵀη₂)
-/// where ηᵢ = (√σᵢ, 0) mapped to the sphere.
-///
-/// The actual formula in (μ, σ) parameterization:
-/// d = √2 · arccos( (σ₁² + σ₂² + (μ₁-μ₂)²) / (2(σ₁²+1)(σ₂²+1))^(1/2) )
-///
-/// More precisely, using the spherical representation:
-/// η = (cos φ, sin φ · μ/√(1+μ²)) where tan φ = 1/σ (not exactly)
-///
-/// The well-known formula:
-/// d² = 2 · arccos²( (2σ₁σ₂ + δ²) / ((2σ₁²+1)(2σ₂²+1))^(1/2) )
-/// Wait, let me use the standard one.
-///
-/// For N(μ,σ²), the Fisher-Rao distance is:
-/// d = √2 · |arccos(η₁ · η₂)|
-/// where η = (1, μ, σ) / ||(1, μ, σ)||
-/// Actually the standard embedding maps to a cone.
-///
-/// Let me use the well-known formula:
-/// d² = ln²(σ₂/σ₁) + (σ₁²+σ₂²)(μ₁-μ₂)² / (2σ₁²σ₂²)
-/// ... no, this is KL, not Fisher-Rao.
-///
-/// The exact Fisher-Rao distance for 1D normals:
-/// cos(d/√2) = 2σ₁σ₂/(σ₁²+σ₂²) · exp(-(μ₁-μ₂)²/(2(σ₁²+σ₂²)))
-/// Hmm, that's also not quite right. Let me use the standard result.
-///
-/// The Fisher-Rao geodesic distance between N(μ₁,σ₁²) and N(μ₂,σ₂²) is:
-/// d = √2 · arccos(√(2σ₁σ₂/(σ₁²+σ₂²)) · exp(-(μ₁-μ₂)²/(4(σ₁²+σ₂²))))
+/// Fisher-Rao distance between N(mu1, sigma1^2) and N(mu2, sigma2^2): the
+/// hyperbolic distance with metric `(dmu^2 + 2 dsigma^2) / sigma^2`.
+/// NaN unless both sigmas are positive.
 pub fn normal_fisher_rao(mu1: f64, sigma1: f64, mu2: f64, sigma2: f64) -> f64 {
-    let s1 = sigma1.max(1e-15);
-    let s2 = sigma2.max(1e-15);
-    let ratio = 2.0 * s1 * s2 / (s1 * s1 + s2 * s2);
-    let exponent = -(mu1 - mu2).powi(2) / (4.0 * (s1 * s1 + s2 * s2));
-    let inner = ratio.sqrt() * exponent.exp();
-    std::f64::consts::SQRT_2 * inner.clamp(-1.0, 1.0).acos()
+    if !(sigma1 > 0.0 && sigma2 > 0.0) {
+        return f64::NAN;
+    }
+    // d = sqrt(2) arccosh(1 + u), written to keep accuracy for small u.
+    let u = ((mu1 - mu2).powi(2) / 2.0 + (sigma1 - sigma2).powi(2)) / (2.0 * sigma1 * sigma2);
+    std::f64::consts::SQRT_2 * (u + (u * (u + 2.0)).sqrt()).ln_1p()
 }
 
 /// Numerical Fisher-Rao distance via geodesic shooting.
@@ -61,7 +35,11 @@ pub fn fisher_rao_numerical(
     theta2: &ManifoldPoint,
     n_segments: usize,
 ) -> f64 {
+    // Length of the straight line in theta: an upper bound on the distance.
     let dim = manifold.dimension();
+    if n_segments == 0 || theta1.dim() != dim || theta2.dim() != dim {
+        return f64::NAN;
+    }
     let mut total_length = 0.0;
 
     for i in 0..n_segments {
@@ -87,10 +65,9 @@ pub fn fisher_rao_numerical(
                 quad += vel[a] * g[(a, b)] * vel[b];
             }
         }
-        if quad > 0.0 {
-            let dt = 1.0 / n_segments as f64;
-            total_length += quad.sqrt() * dt;
-        }
+        let dt = 1.0 / n_segments as f64;
+        // NaN stays NaN.
+        total_length += if quad < 0.0 { 0.0 } else { quad.sqrt() * dt };
     }
 
     total_length
@@ -99,6 +76,9 @@ pub fn fisher_rao_numerical(
 /// Bhattacharyya distance (approximation to Fisher-Rao for nearby distributions).
 /// D_B = -ln(∫ √(p(x;θ₁) · p(x;θ₂)) dx)
 pub fn bhattacharyya_distance_normal(mu1: f64, sigma1: f64, mu2: f64, sigma2: f64) -> f64 {
+    if !(sigma1 > 0.0 && sigma2 > 0.0) {
+        return f64::NAN;
+    }
     let s_avg = 0.5 * (sigma1 * sigma1 + sigma2 * sigma2);
     let sigma_term = 0.5 * (s_avg / (sigma1 * sigma2)).ln();
     let mean_term = (mu1 - mu2).powi(2) / (4.0 * s_avg);
@@ -110,7 +90,11 @@ pub fn bhattacharyya_distance_normal(mu1: f64, sigma1: f64, mu2: f64, sigma2: f6
 pub fn hellinger_distance_normal(mu1: f64, sigma1: f64, mu2: f64, sigma2: f64) -> f64 {
     let db = bhattacharyya_distance_normal(mu1, sigma1, mu2, sigma2);
     let bc = (-db).exp();
-    (1.0 - bc).max(0.0).sqrt()
+    if bc > 1.0 {
+        0.0
+    } else {
+        (1.0 - bc).sqrt()
+    }
 }
 
 #[cfg(test)]
@@ -180,7 +164,7 @@ mod tests {
     #[test]
     fn test_hellinger_bounded() {
         let d = hellinger_distance_normal(0.0, 1.0, 10.0, 5.0);
-        assert!(d >= 0.0 && d <= std::f64::consts::SQRT_2);
+        assert!((0.0..=std::f64::consts::SQRT_2).contains(&d));
     }
 
     #[test]

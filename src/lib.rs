@@ -15,29 +15,29 @@
 //! - **Jeffreys Prior**: Uniform measure in the Fisher metric
 //! - **Chentsov's Theorem**: Fisher metric is the unique invariant metric on the probability simplex
 
-pub mod manifold;
+pub mod agent_learning;
+pub mod alpha_connections;
+pub mod chentsov;
+pub mod curvature;
+pub mod dual_connections;
 pub mod fisher_metric;
 pub mod fisher_rao;
-pub mod natural_gradient;
-pub mod alpha_connections;
-pub mod dual_connections;
-pub mod curvature;
 pub mod jeffreys_prior;
-pub mod chentsov;
+pub mod manifold;
 pub mod monotonicity;
-pub mod agent_learning;
+pub mod natural_gradient;
 
-pub use manifold::*;
+pub use agent_learning::*;
+pub use alpha_connections::*;
+pub use chentsov::*;
+pub use curvature::*;
+pub use dual_connections::*;
 pub use fisher_metric::*;
 pub use fisher_rao::*;
-pub use natural_gradient::*;
-pub use alpha_connections::*;
-pub use dual_connections::*;
-pub use curvature::*;
 pub use jeffreys_prior::*;
-pub use chentsov::*;
+pub use manifold::*;
 pub use monotonicity::*;
-pub use agent_learning::*;
+pub use natural_gradient::*;
 
 use nalgebra::{DMatrix, DVector};
 use serde::{Deserialize, Serialize};
@@ -90,7 +90,7 @@ pub trait StatisticalManifold: Send + Sync {
 
     /// Sample from p(x; θ) — optional, default panics
     fn sample(&self, _theta: &ManifoldPoint, _rng: &mut dyn rand::RngCore) -> f64 {
-        unimplemented!("Sampling not implemented for this manifold")
+        f64::NAN // sampling is not implemented
     }
 
     /// Check if parameters are valid
@@ -100,5 +100,10 @@ pub trait StatisticalManifold: Send + Sync {
 /// Convert Fisher info to nalgebra matrix
 pub fn fisher_to_nalgebra(fisher: &[Vec<f64>]) -> DMatrix<f64> {
     let n = fisher.len();
-    DMatrix::from_fn(n, n, |i, j| fisher[i][j])
+    // A missing entry is NaN, not a panic.
+    DMatrix::from_fn(n, n, |i, j| fisher[i].get(j).copied().unwrap_or(f64::NAN))
 }
+
+#[doc = include_str!("../README.md")]
+#[cfg(doctest)]
+pub struct ReadmeDoctests;
