@@ -25,7 +25,11 @@ pub fn alpha_christoffel_first_kind(
     n_samples: usize,
 ) -> Vec<DMatrix<f64>> {
     let dim = manifold.dimension().min(16);
-    if theta.dim() != manifold.dimension() || n_samples == 0 || (x_max - x_min).is_nan() || x_max <= x_min {
+    if theta.dim() != manifold.dimension()
+        || n_samples == 0
+        || (x_max - x_min).is_nan()
+        || x_max <= x_min
+    {
         return vec![DMatrix::from_element(dim, dim, f64::NAN); dim];
     }
     let dx = (x_max - x_min) / n_samples as f64;

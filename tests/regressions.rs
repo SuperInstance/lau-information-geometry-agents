@@ -5,7 +5,10 @@ use nalgebra::DMatrix;
 struct Rng(u64);
 impl Rng {
     fn f(&mut self) -> f64 {
-        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         ((self.0 >> 11) as f64 + 0.5) / (1u64 << 53) as f64
     }
 }
@@ -21,7 +24,11 @@ fn check_score(m: &dyn StatisticalManifold, x: f64, theta: &[f64]) {
         a[i] += 1e-5;
         b[i] -= 1e-5;
         let want = (m.log_pdf(x, &p(&a)) - m.log_pdf(x, &p(&b))) / 2e-5;
-        assert!((got[i] - want).abs() < 1e-5, "{x} {theta:?} {i}: {} {want}", got[i]);
+        assert!(
+            (got[i] - want).abs() < 1e-5,
+            "{x} {theta:?} {i}: {} {want}",
+            got[i]
+        );
     }
 }
 
@@ -67,7 +74,9 @@ fn distances_and_curvature_match_textbook_values() {
     // sqrt(2) arccosh(1 + 100^2 / 4)
     let want = std::f64::consts::SQRT_2 * 2501f64.acosh();
     assert!((normal_fisher_rao(0.0, 1.0, 100.0, 1.0) - want).abs() < 1e-9);
-    assert!((normal_fisher_rao(0.0, 1.0, 0.0, 1f64.exp()) - std::f64::consts::SQRT_2).abs() < 1e-12);
+    assert!(
+        (normal_fisher_rao(0.0, 1.0, 0.0, 1f64.exp()) - std::f64::consts::SQRT_2).abs() < 1e-12
+    );
     let mut r = Rng(3);
     for _ in 0..5 {
         let theta = p(&[r.f(), r.f() - 0.5]);

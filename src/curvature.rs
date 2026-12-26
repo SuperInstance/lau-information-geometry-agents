@@ -31,7 +31,9 @@ fn christoffel(
         .map(|k| {
             DMatrix::from_fn(d, d, |i, j| {
                 (0..d)
-                    .map(|l| 0.5 * inverse[(k, l)] * (dg[i][(j, l)] + dg[j][(i, l)] - dg[l][(i, j)]))
+                    .map(|l| {
+                        0.5 * inverse[(k, l)] * (dg[i][(j, l)] + dg[j][(i, l)] - dg[l][(i, j)])
+                    })
                     .sum()
             })
         })

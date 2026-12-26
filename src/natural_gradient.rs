@@ -42,10 +42,7 @@ pub fn natural_gradient_step(
 }
 
 /// Compute the Riemannian gradient magnitude: √(gᵀ G g)
-pub fn riemannian_gradient_norm(
-    fisher: &DMatrix<f64>,
-    grad: &[f64],
-) -> f64 {
+pub fn riemannian_gradient_norm(fisher: &DMatrix<f64>, grad: &[f64]) -> f64 {
     let n = grad.len();
     if fisher.shape() != (n, n) {
         return f64::NAN;

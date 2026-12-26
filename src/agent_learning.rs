@@ -4,10 +4,10 @@
 //! Uses natural gradient descent, curvature-aware step sizes, and
 //! geodesic-based belief updates.
 
-use crate::*;
-use crate::natural_gradient::natural_gradient_step;
-use crate::fisher_metric::is_positive_definite;
 use crate::curvature::scalar_curvature;
+use crate::fisher_metric::is_positive_definite;
+use crate::natural_gradient::natural_gradient_step;
+use crate::*;
 use nalgebra::DMatrix;
 use serde::{Deserialize, Serialize};
 
@@ -102,11 +102,7 @@ impl BeliefAgent {
     }
 
     /// Compute the Fisher-weighted distance to a target belief.
-    pub fn distance_to(
-        &self,
-        manifold: &dyn StatisticalManifold,
-        target: &ManifoldPoint,
-    ) -> f64 {
+    pub fn distance_to(&self, manifold: &dyn StatisticalManifold, target: &ManifoldPoint) -> f64 {
         let fisher = manifold.fisher_information(&self.belief);
         let diff: Vec<f64> = self
             .belief

@@ -23,12 +23,12 @@ impl JeffreysPrior {
             return f64::NAN;
         }
         g.determinant().max(0.0).sqrt()
-}
+    }
 
     /// Compute the log of the unnormalized Jeffreys prior: 1/2 log(det(g(θ)))
     pub fn log_unnormalized(manifold: &dyn StatisticalManifold, theta: &ManifoldPoint) -> f64 {
         Self::unnormalized(manifold, theta).ln()
-}
+    }
 
     /// Estimate the normalization constant via numerical integration.
     /// For 1D manifolds, integrate over a range.
@@ -78,11 +78,7 @@ impl JeffreysPrior {
     }
 
     /// Compute the normalized Jeffreys prior density.
-    pub fn density(
-        &self,
-        manifold: &dyn StatisticalManifold,
-        theta: &ManifoldPoint,
-    ) -> f64 {
+    pub fn density(&self, manifold: &dyn StatisticalManifold, theta: &ManifoldPoint) -> f64 {
         let log_unnorm = Self::log_unnormalized(manifold, theta);
         (log_unnorm - self.log_normalizer).exp()
     }

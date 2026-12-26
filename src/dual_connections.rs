@@ -60,8 +60,13 @@ impl DualConnections {
     ) -> f64 {
         // d_k g_ij = Gamma^(e)_{ki,j} + Gamma^(m)_{kj,i}
         let dim = theta.dim();
-        let shaped = |g: &[DMatrix<f64>]| g.len() == dim && g.iter().all(|m| m.shape() == (dim, dim));
-        if !shaped(&self.e_christoffel) || !shaped(&self.m_christoffel) || eps.is_nan() || eps <= 0.0 {
+        let shaped =
+            |g: &[DMatrix<f64>]| g.len() == dim && g.iter().all(|m| m.shape() == (dim, dim));
+        if !shaped(&self.e_christoffel)
+            || !shaped(&self.m_christoffel)
+            || eps.is_nan()
+            || eps <= 0.0
+        {
             return f64::NAN;
         }
         let mut max_violation: f64 = 0.0;

@@ -13,11 +13,7 @@ use nalgebra::DMatrix;
 /// The theorem states: the only Riemannian metric on the statistical manifold
 /// that is invariant under all Markov morphisms (coarse-graining maps) is the
 /// Fisher information metric, up to a positive constant multiple.
-pub fn verify_chentsov(
-    fisher: &DMatrix<f64>,
-    candidate: &DMatrix<f64>,
-    tolerance: f64,
-) -> bool {
+pub fn verify_chentsov(fisher: &DMatrix<f64>, candidate: &DMatrix<f64>, tolerance: f64) -> bool {
     // The candidate should be proportional to Fisher
     // i.e., candidate = c * fisher for some c > 0
     let n = fisher.nrows();
@@ -165,10 +161,7 @@ impl InformationGeometryAxioms {
 
     /// Verify Chentsov uniqueness: given a second metric, check if it's
     /// proportional to Fisher (the only possibility under Chentsov's theorem).
-    pub fn verify_uniqueness(
-        fisher: &DMatrix<f64>,
-        other: &DMatrix<f64>,
-    ) -> UniquenessResult {
+    pub fn verify_uniqueness(fisher: &DMatrix<f64>, other: &DMatrix<f64>) -> UniquenessResult {
         let proportional = verify_chentsov(fisher, other, 0.01);
         UniquenessResult {
             is_proportional: proportional,

@@ -90,7 +90,11 @@ pub fn bhattacharyya_distance_normal(mu1: f64, sigma1: f64, mu2: f64, sigma2: f6
 pub fn hellinger_distance_normal(mu1: f64, sigma1: f64, mu2: f64, sigma2: f64) -> f64 {
     let db = bhattacharyya_distance_normal(mu1, sigma1, mu2, sigma2);
     let bc = (-db).exp();
-    if bc > 1.0 { 0.0 } else { (1.0 - bc).sqrt() }
+    if bc > 1.0 {
+        0.0
+    } else {
+        (1.0 - bc).sqrt()
+    }
 }
 
 #[cfg(test)]

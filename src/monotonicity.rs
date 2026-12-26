@@ -22,14 +22,15 @@ pub fn verify_monotonicity(g_full: &DMatrix<f64>, g_coarse: &DMatrix<f64>) -> Mo
     // For same dimensions, check Loewner order
     let same_dim = g_full.nrows() == g_coarse.nrows();
     use crate::fisher_metric::finite;
-    let loewner_ok = if same_dim && g_full.shape() == g_coarse.shape() && finite(g_full) && finite(g_coarse) {
-        let diff = g_full - g_coarse;
-        // Check if all eigenvalues of diff are >= 0
-        let eigenvalues = diff.symmetric_eigenvalues();
-        eigenvalues.iter().all(|&e| e >= -1e-10)
-    } else {
-        false // not shown: different dimensions have no Loewner order
-    };
+    let loewner_ok =
+        if same_dim && g_full.shape() == g_coarse.shape() && finite(g_full) && finite(g_coarse) {
+            let diff = g_full - g_coarse;
+            // Check if all eigenvalues of diff are >= 0
+            let eigenvalues = diff.symmetric_eigenvalues();
+            eigenvalues.iter().all(|&e| e >= -1e-10)
+        } else {
+            false // not shown: different dimensions have no Loewner order
+        };
 
     MonotonicityResult {
         trace_full,
@@ -58,7 +59,9 @@ pub fn coarse_grain_categorical(
     merge_groups
         .iter()
         .map(|group| {
-            let p = group.iter().map(|&i| probs.get(i).copied().unwrap_or(f64::NAN));
+            let p = group
+                .iter()
+                .map(|&i| probs.get(i).copied().unwrap_or(f64::NAN));
             p.sum()
         })
         .collect()
@@ -145,7 +148,7 @@ pub fn verify_cramer_rao(
     let n = fisher.nrows();
 
     // Check if estimator_cov - cr_bound is PSD
-        // Efficient means the covariance attains the bound, not merely respects it.
+    // Efficient means the covariance attains the bound, not merely respects it.
     let efficient = n > 0
         && estimator_covariance.shape() == cr_bound.shape()
         && cr_bound.iter().all(|x| x.is_finite())

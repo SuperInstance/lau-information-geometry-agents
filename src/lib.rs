@@ -15,29 +15,29 @@
 //! - **Jeffreys Prior**: Uniform measure in the Fisher metric
 //! - **Chentsov's Theorem**: Fisher metric is the unique invariant metric on the probability simplex
 
-pub mod manifold;
+pub mod agent_learning;
+pub mod alpha_connections;
+pub mod chentsov;
+pub mod curvature;
+pub mod dual_connections;
 pub mod fisher_metric;
 pub mod fisher_rao;
-pub mod natural_gradient;
-pub mod alpha_connections;
-pub mod dual_connections;
-pub mod curvature;
 pub mod jeffreys_prior;
-pub mod chentsov;
+pub mod manifold;
 pub mod monotonicity;
-pub mod agent_learning;
+pub mod natural_gradient;
 
-pub use manifold::*;
+pub use agent_learning::*;
+pub use alpha_connections::*;
+pub use chentsov::*;
+pub use curvature::*;
+pub use dual_connections::*;
 pub use fisher_metric::*;
 pub use fisher_rao::*;
-pub use natural_gradient::*;
-pub use alpha_connections::*;
-pub use dual_connections::*;
-pub use curvature::*;
 pub use jeffreys_prior::*;
-pub use chentsov::*;
+pub use manifold::*;
 pub use monotonicity::*;
-pub use agent_learning::*;
+pub use natural_gradient::*;
 
 use nalgebra::{DMatrix, DVector};
 use serde::{Deserialize, Serialize};
