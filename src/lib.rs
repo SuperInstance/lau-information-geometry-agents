@@ -90,7 +90,7 @@ pub trait StatisticalManifold: Send + Sync {
 
     /// Sample from p(x; θ) — optional, default panics
     fn sample(&self, _theta: &ManifoldPoint, _rng: &mut dyn rand::RngCore) -> f64 {
-        unimplemented!("Sampling not implemented for this manifold")
+        f64::NAN // sampling is not implemented
     }
 
     /// Check if parameters are valid
@@ -100,5 +100,10 @@ pub trait StatisticalManifold: Send + Sync {
 /// Convert Fisher info to nalgebra matrix
 pub fn fisher_to_nalgebra(fisher: &[Vec<f64>]) -> DMatrix<f64> {
     let n = fisher.len();
-    DMatrix::from_fn(n, n, |i, j| fisher[i][j])
+    // A missing entry is NaN, not a panic.
+    DMatrix::from_fn(n, n, |i, j| fisher[i].get(j).copied().unwrap_or(f64::NAN))
 }
+
+#[doc = include_str!("../README.md")]
+#[cfg(doctest)]
+pub struct ReadmeDoctests;

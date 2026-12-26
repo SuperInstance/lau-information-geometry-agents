@@ -56,8 +56,16 @@ impl BeliefAgent {
             self.learning_rate
         };
 
-        let old_belief = self.belief.clone();
-        self.belief = natural_gradient_step(manifold, &self.belief, euclidean_grad, lr);
+        let next = natural_gradient_step(manifold, &self.belief, euclidean_grad, lr);
+        self.move_to(manifold, next);
+    }
+
+    /// Take a new belief, unless it is not finite or has another size.
+    fn move_to(&mut self, manifold: &dyn StatisticalManifold, next: ManifoldPoint) {
+        if next.dim() != self.belief.dim() || !next.theta.iter().all(|x| x.is_finite()) {
+            return;
+        }
+        let old_belief = std::mem::replace(&mut self.belief, next);
 
         // Track trajectory
         self.trajectory.push(old_belief.clone());
@@ -72,7 +80,10 @@ impl BeliefAgent {
             .map(|(&a, &b)| a - b)
             .collect();
         let mut dist_sq = 0.0;
-        for i in 0..diff.len() {
+        if fisher.shape() != (diff.len(), diff.len()) {
+            dist_sq = f64::NAN;
+        }
+        for i in 0..fisher.nrows().min(diff.len()) {
             for j in 0..diff.len() {
                 dist_sq += diff[i] * fisher[(i, j)] * diff[j];
             }
@@ -105,12 +116,15 @@ impl BeliefAgent {
             .map(|(&a, &b)| a - b)
             .collect();
         let mut dist_sq = 0.0;
-        for i in 0..diff.len() {
+        if fisher.shape() != (diff.len(), diff.len()) {
+            dist_sq = f64::NAN;
+        }
+        for i in 0..fisher.nrows().min(diff.len()) {
             for j in 0..diff.len() {
                 dist_sq += diff[i] * fisher[(i, j)] * diff[j];
             }
         }
-        dist_sq.max(0.0).sqrt()
+        dist_sq.sqrt()
     }
 
     /// Get the Fisher information at current belief.
@@ -156,7 +170,8 @@ impl GeometricLearningSchedule {
     /// Compute the learning rate for a given curvature.
     pub fn learning_rate(&self, curvature: f64) -> f64 {
         let lr = self.base_lr / (1.0 + self.curvature_scale * curvature.abs());
-        lr.clamp(self.min_lr, self.max_lr)
+        // Unlike `clamp`, this does not panic when the bounds are wrong.
+        lr.max(self.min_lr).min(self.max_lr)
     }
 
     /// Create a conservative schedule (small steps).
@@ -202,6 +217,9 @@ impl MultiAgentBeliefSystem {
         }
 
         let dim = self.agents[0].belief.dim();
+        if self.agents.iter().any(|a| a.belief.dim() != dim) {
+            return ManifoldPoint::new(vec![f64::NAN; dim]);
+        }
         let mut weighted_sum = vec![0.0; dim];
         let mut total_weight = 0.0;
 
@@ -243,22 +261,20 @@ impl MultiAgentBeliefSystem {
         total_dist / count as f64
     }
 
-    /// Perform one step of belief averaging (each agent moves toward consensus).
-    pub fn belief_averaging_step(
-        &mut self,
-        manifold: &dyn StatisticalManifold,
-        _weight: f64,
-    ) {
+    /// Move every agent the fraction `weight` of the way to the consensus.
+    /// Does nothing unless `weight` is in `[0, 1]` and the consensus is finite.
+    pub fn belief_averaging_step(&mut self, manifold: &dyn StatisticalManifold, weight: f64) {
+        if !(0.0..=1.0).contains(&weight) {
+            return;
+        }
         let consensus = self.consensus(manifold);
         for agent in &mut self.agents {
-            let grad: Vec<f64> = agent
-                .belief
-                .theta
-                .iter()
-                .zip(consensus.theta.iter())
-                .map(|(&b, &c)| c - b)
-                .collect();
-            agent.natural_gradient_update(manifold, &grad);
+            if consensus.dim() != agent.belief.dim() {
+                continue;
+            }
+            let moved = agent.belief.theta.iter().zip(consensus.theta.iter());
+            let next = ManifoldPoint::new(moved.map(|(&b, &c)| b + weight * (c - b)).collect());
+            agent.move_to(manifold, next);
         }
     }
 }

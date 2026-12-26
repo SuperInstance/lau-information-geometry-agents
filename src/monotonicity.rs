@@ -16,19 +16,19 @@ use crate::*;
 pub fn verify_monotonicity(g_full: &DMatrix<f64>, g_coarse: &DMatrix<f64>) -> MonotonicityResult {
     // The difference should be positive semi-definite
     // But dimensions may differ; we compare the trace (total information)
-    let trace_full: f64 = (0..g_full.nrows()).map(|i| g_full[(i, i)]).sum();
-    let trace_coarse: f64 = (0..g_coarse.nrows()).map(|i| g_coarse[(i, i)]).sum();
+    let trace_full = crate::fisher_metric::fisher_trace(g_full);
+    let trace_coarse = crate::fisher_metric::fisher_trace(g_coarse);
 
     // For same dimensions, check Loewner order
     let same_dim = g_full.nrows() == g_coarse.nrows();
-    let loewner_ok = if same_dim {
+    use crate::fisher_metric::finite;
+    let loewner_ok = if same_dim && g_full.shape() == g_coarse.shape() && finite(g_full) && finite(g_coarse) {
         let diff = g_full - g_coarse;
-        let _n = diff.nrows();
         // Check if all eigenvalues of diff are >= 0
         let eigenvalues = diff.symmetric_eigenvalues();
         eigenvalues.iter().all(|&e| e >= -1e-10)
     } else {
-        true // Can't compare different dimensions in Loewner order
+        false // not shown: different dimensions have no Loewner order
     };
 
     MonotonicityResult {
@@ -57,7 +57,10 @@ pub fn coarse_grain_categorical(
 ) -> Vec<f64> {
     merge_groups
         .iter()
-        .map(|group| group.iter().map(|&i| probs[i]).sum())
+        .map(|group| {
+            let p = group.iter().map(|&i| probs.get(i).copied().unwrap_or(f64::NAN));
+            p.sum()
+        })
         .collect()
 }
 
@@ -70,6 +73,7 @@ pub fn fisher_coarse_grained(
     let coarse_probs = coarse_grain_categorical(n_categories, merge_groups, probs);
     let m = coarse_probs.len();
     // Fisher info for categorical in softmax parameterization
+    let m = m.clamp(1, 4096);
     let mut g = DMatrix::zeros(m - 1, m - 1);
     for i in 0..m - 1 {
         for j in 0..m - 1 {
@@ -90,8 +94,9 @@ pub fn data_processing_inequality(
     fisher_full: &DMatrix<f64>,
     fisher_processed: &DMatrix<f64>,
 ) -> DPIResult {
-    let trace_full: f64 = (0..fisher_full.nrows()).map(|i| fisher_full[(i, i)]).sum();
-    let trace_processed: f64 = (0..fisher_processed.nrows()).map(|i| fisher_processed[(i, i)]).sum();
+    // A comparison of traces only; it is not a test of sufficiency in general.
+    let trace_full = crate::fisher_metric::fisher_trace(fisher_full);
+    let trace_processed = crate::fisher_metric::fisher_trace(fisher_processed);
 
     let sufficient: bool = (trace_full - trace_processed).abs() < 1e-10_f64;
     let lossy = trace_full > trace_processed + 1e-10;
@@ -99,7 +104,11 @@ pub fn data_processing_inequality(
     DPIResult {
         information_full: trace_full,
         information_processed: trace_processed,
-        information_loss: (trace_full - trace_processed).max(0.0),
+        information_loss: if trace_full < trace_processed {
+            0.0
+        } else {
+            trace_full - trace_processed
+        },
         is_sufficient_statistic: sufficient,
         is_lossy: lossy,
     }
@@ -119,10 +128,12 @@ pub struct DPIResult {
 /// on the variance of any unbiased estimator.
 /// Var(θ̂) ≥ I(θ)⁻¹
 pub fn cramer_rao_bound(fisher: &DMatrix<f64>) -> DMatrix<f64> {
-    fisher
-        .clone()
-        .try_inverse()
-        .unwrap_or_else(|| DMatrix::zeros(fisher.nrows(), fisher.ncols()))
+    // A singular or unusable matrix gives no bound: all NaN.
+    let nan = || DMatrix::from_element(fisher.nrows(), fisher.ncols(), f64::NAN);
+    if !fisher.is_square() || !crate::fisher_metric::finite(fisher) {
+        return nan();
+    }
+    fisher.clone().try_inverse().unwrap_or_else(nan)
 }
 
 /// Verify that an estimator's variance exceeds the Cramér-Rao bound.
@@ -134,13 +145,11 @@ pub fn verify_cramer_rao(
     let n = fisher.nrows();
 
     // Check if estimator_cov - cr_bound is PSD
-    let diff = estimator_covariance - &cr_bound;
-    let efficient = if n > 0 {
-        let eigenvalues = diff.symmetric_eigenvalues();
-        eigenvalues.iter().all(|&e| e >= -1e-10)
-    } else {
-        true
-    };
+        // Efficient means the covariance attains the bound, not merely respects it.
+    let efficient = n > 0
+        && estimator_covariance.shape() == cr_bound.shape()
+        && cr_bound.iter().all(|x| x.is_finite())
+        && (estimator_covariance - &cr_bound).norm() <= 1e-8 * cr_bound.norm();
 
     CramerRaoResult {
         cramer_rao_lower_bound: cr_bound,

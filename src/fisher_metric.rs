@@ -3,6 +3,10 @@
 use crate::*;
 use nalgebra::DMatrix;
 
+pub(crate) fn finite(g: &DMatrix<f64>) -> bool {
+    g.iter().all(|x| x.is_finite())
+}
+
 /// Compute the Fisher information matrix via numerical integration of the score.
 /// g_ij(θ) = ∫ ∂ᵢ log p(x;θ) · ∂ⱼ log p(x;θ) · p(x;θ) dx
 pub fn fisher_metric_numerical(
@@ -12,14 +16,17 @@ pub fn fisher_metric_numerical(
     x_max: f64,
     n_samples: usize,
 ) -> DMatrix<f64> {
-    let dim = manifold.dimension();
+    let dim = manifold.dimension().min(64);
+    if n_samples == 0 || (x_max - x_min).is_nan() || x_max <= x_min {
+        return DMatrix::from_element(dim, dim, f64::NAN);
+    }
     let dx = (x_max - x_min) / n_samples as f64;
     let mut g = DMatrix::zeros(dim, dim);
 
     for i in 0..n_samples {
         let x = x_min + (i as f64 + 0.5) * dx;
         let p = manifold.pdf(x, theta);
-        if p <= 0.0 {
+        if p == 0.0 {
             continue;
         }
         let score = manifold.score(x, theta);
@@ -41,7 +48,7 @@ pub fn fisher_metric_numerical(
 /// Verify Fisher information is symmetric positive semi-definite.
 pub fn is_positive_definite(g: &DMatrix<f64>) -> bool {
     let n = g.nrows();
-    if g.nrows() != g.ncols() {
+    if n == 0 || g.nrows() != g.ncols() || !finite(g) {
         return false;
     }
     // Check symmetric
@@ -59,17 +66,26 @@ pub fn is_positive_definite(g: &DMatrix<f64>) -> bool {
 
 /// Compute the volume element: sqrt(det(g)) — the Riemannian volume density.
 pub fn volume_element(g: &DMatrix<f64>) -> f64 {
+    if !g.is_square() || !finite(g) {
+        return f64::NAN;
+    }
     g.determinant().abs().sqrt()
 }
 
 /// Metric tensor trace (total Fisher information content).
 pub fn fisher_trace(g: &DMatrix<f64>) -> f64 {
-    let n = g.nrows();
-    (0..n).map(|i| g[(i, i)]).sum()
+    if !g.is_square() {
+        return f64::NAN;
+    }
+    g.trace()
 }
 
 /// Fisher-Rao information matrix condition number.
 pub fn fisher_condition_number(g: &DMatrix<f64>) -> f64 {
+    // The SVD need not terminate on NaN or infinity.
+    if g.is_empty() || !finite(g) {
+        return f64::NAN;
+    }
     let svd = g.clone().svd(false, false);
     let s = svd.singular_values;
     let max_s = s.max();

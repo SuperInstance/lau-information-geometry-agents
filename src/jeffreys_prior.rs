@@ -19,19 +19,16 @@ impl JeffreysPrior {
     /// Compute the unnormalized Jeffreys prior: √det(g(θ))
     pub fn unnormalized(manifold: &dyn StatisticalManifold, theta: &ManifoldPoint) -> f64 {
         let g = manifold.fisher_information(theta);
-        let det = g.determinant();
-        if det > 0.0 {
-            det.sqrt()
-        } else {
-            0.0
+        if !g.is_square() || !crate::fisher_metric::finite(&g) {
+            return f64::NAN;
         }
-    }
+        g.determinant().max(0.0).sqrt()
+}
 
     /// Compute the log of the unnormalized Jeffreys prior: 1/2 log(det(g(θ)))
     pub fn log_unnormalized(manifold: &dyn StatisticalManifold, theta: &ManifoldPoint) -> f64 {
-        let g = manifold.fisher_information(theta);
-        0.5 * g.determinant().max(1e-300).ln()
-    }
+        Self::unnormalized(manifold, theta).ln()
+}
 
     /// Estimate the normalization constant via numerical integration.
     /// For 1D manifolds, integrate over a range.
@@ -100,6 +97,9 @@ impl JeffreysPrior {
         u: f64, // uniform random in [0, 1]
     ) -> ManifoldPoint {
         let dtheta = (theta_max - theta_min) / n_grid as f64;
+        if n_grid > 1 << 20 || !(0.0..=1.0).contains(&u) {
+            return ManifoldPoint::new(vec![f64::NAN]);
+        }
         let mut cdf = Vec::with_capacity(n_grid);
         let mut total = 0.0;
         for i in 0..n_grid {
@@ -130,6 +130,11 @@ pub fn verify_reparameterization_invariance(
     theta: &ManifoldPoint,
     jacobian: &DMatrix<f64>, // dθ/dφ
 ) -> bool {
+    if !manifold.fisher_information(theta).is_square()
+        || jacobian.shape() != manifold.fisher_information(theta).shape()
+    {
+        return false;
+    }
     let g_theta = manifold.fisher_information(theta);
     let det_g_theta = g_theta.determinant();
 

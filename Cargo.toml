@@ -1,8 +1,9 @@
 [package]
 name = "lau-information-geometry-agents"
-version = "0.1.0"
+version = "0.2.0"
+exclude = ["AGENT.md", "CLAUDE.md", "memory/", "target/"]
 edition = "2021"
-description = "Information geometry for agent belief spaces: Fisher metric, geodesics, natural gradient, and Amari's dual connections"
+description = "Small information-geometry toolkit for agent beliefs: Fisher metric for a few families, natural gradient, alpha-connections, numerical curvature"
 license = "MIT"
 repository = "https://github.com/SuperInstance/lau-information-geometry-agents"
 keywords = ["information-geometry", "fisher-metric", "natural-gradient", "agent-learning", "manifold"]

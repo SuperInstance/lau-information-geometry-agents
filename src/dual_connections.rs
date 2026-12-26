@@ -13,9 +13,9 @@ use nalgebra::DMatrix;
 #[derive(Debug, Clone)]
 pub struct DualConnections {
     /// e-connection Christoffel symbols (α = +1)
-    pub e_christoffel: DMatrix<f64>,
+    pub e_christoffel: Vec<DMatrix<f64>>,
     /// m-connection Christoffel symbols (α = -1)
-    pub m_christoffel: DMatrix<f64>,
+    pub m_christoffel: Vec<DMatrix<f64>>,
     /// Fisher information matrix
     pub fisher: DMatrix<f64>,
 }
@@ -58,33 +58,30 @@ impl DualConnections {
         theta: &ManifoldPoint,
         eps: f64,
     ) -> f64 {
+        // d_k g_ij = Gamma^(e)_{ki,j} + Gamma^(m)_{kj,i}
         let dim = theta.dim();
+        let shaped = |g: &[DMatrix<f64>]| g.len() == dim && g.iter().all(|m| m.shape() == (dim, dim));
+        if !shaped(&self.e_christoffel) || !shaped(&self.m_christoffel) || eps.is_nan() || eps <= 0.0 {
+            return f64::NAN;
+        }
         let mut max_violation: f64 = 0.0;
-
-        for i in 0..dim {
-            for j in 0..dim {
-                for k in 0..dim {
-                    // Numerical derivative of Fisher metric
-                    let mut theta_p = theta.clone();
-                    let mut theta_m = theta.clone();
-                    theta_p.theta[k] += eps;
-                    theta_m.theta[k] -= eps;
-                    let g_p = manifold.fisher_information(&theta_p);
-                    let g_m = manifold.fisher_information(&theta_m);
-                    let dg = (g_p[(i, j)] - g_m[(i, j)]) / (2.0 * eps);
-
-                    // e + m Christoffel
-                    let sum = self.e_christoffel[(i, j)] + self.m_christoffel[(i, j)];
-
-                    // For the Levi-Civita connection (α=0), Γ^{LC}_{ijk} = ∂_k g_{ij} / 2
-                    // The relation is: Γ^{(α)}_{ijk} + Γ^{(-α)}_{ijk} = 2Γ^{LC}_{ijk} = ∂_k g_{ij}
-                    // But we're using contracted forms, so this is approximate
-                    let violation = (dg - sum).abs();
+        for k in 0..dim {
+            let (mut plus, mut minus) = (theta.clone(), theta.clone());
+            plus.theta[k] += eps;
+            minus.theta[k] -= eps;
+            let dg = (manifold.fisher_information(&plus) - manifold.fisher_information(&minus))
+                / (2.0 * eps);
+            for i in 0..dim {
+                for j in 0..dim {
+                    let sum = self.e_christoffel[j][(k, i)] + self.m_christoffel[i][(k, j)];
+                    let violation = (dg[(i, j)] - sum).abs();
+                    if violation.is_nan() {
+                        return f64::NAN;
+                    }
                     max_violation = max_violation.max(violation);
                 }
             }
         }
-
         max_violation
     }
 }
@@ -93,11 +90,11 @@ impl DualConnections {
 /// For an exponential family p(x;η) = exp(η·T(x) - ψ(η)) h(x),
 /// the e-geodesic is linear in η.
 pub fn e_geodesic(theta1: &ManifoldPoint, theta2: &ManifoldPoint, t: f64) -> ManifoldPoint {
-    let dim = theta1.dim();
-    let interp: Vec<f64> = (0..dim)
-        .map(|j| (1.0 - t) * theta1.theta[j] + t * theta2.theta[j])
-        .collect();
-    ManifoldPoint::new(interp)
+    if theta1.dim() != theta2.dim() {
+        return ManifoldPoint::new(vec![f64::NAN; theta1.dim()]);
+    }
+    let interp = theta1.theta.iter().zip(&theta2.theta);
+    ManifoldPoint::new(interp.map(|(a, b)| (1.0 - t) * a + t * b).collect())
 }
 
 /// m-geodesic: straight line in expectation parameter (μ) coordinates.
@@ -105,12 +102,15 @@ pub fn e_geodesic(theta1: &ManifoldPoint, theta2: &ManifoldPoint, t: f64) -> Man
 /// For our log-parameterized families, we approximate this as linear interpolation
 /// in the expectation parameter space.
 pub fn m_geodesic(theta1: &ManifoldPoint, theta2: &ManifoldPoint, t: f64) -> ManifoldPoint {
-    // For simplicity, linear interpolation (exact for flat manifolds)
-    let dim = theta1.dim();
-    let interp: Vec<f64> = (0..dim)
-        .map(|j| (1.0 - t) * theta1.theta[j] + t * theta2.theta[j])
-        .collect();
-    ManifoldPoint::new(interp)
+    // A mixture geodesic is not a straight line in theta, and no manifold is
+    // given to convert. Only the end points are known.
+    if t == 0.0 {
+        theta1.clone()
+    } else if t == 1.0 {
+        theta2.clone()
+    } else {
+        ManifoldPoint::new(vec![f64::NAN; theta1.dim()])
+    }
 }
 
 /// e-projection: find the closest point on a submanifold via e-connection.
@@ -183,15 +183,16 @@ pub fn generalized_pythagorean(
     p_minus_q: &[f64],
     r_minus_q: &[f64],
 ) -> bool {
-    // Check orthogonality: (p-q)ᵀ G(q) (r-q) ≈ 0
+    // Orthogonality in the metric, relative to the lengths of both legs.
     let n = p_minus_q.len();
-    let mut inner = 0.0;
-    for i in 0..n {
-        for j in 0..n {
-            inner += p_minus_q[i] * fisher_at_q[(i, j)] * r_minus_q[j];
-        }
+    if r_minus_q.len() != n || fisher_at_q.shape() != (n, n) {
+        return false;
     }
-    inner.abs() < 0.1 // tolerance
+    let p = DVector::from_column_slice(p_minus_q);
+    let r = DVector::from_column_slice(r_minus_q);
+    let inner = p.dot(&(fisher_at_q * &r));
+    let scale = p.dot(&(fisher_at_q * &p)) * r.dot(&(fisher_at_q * &r));
+    scale >= 0.0 && inner.abs() <= 1e-6 * scale.sqrt()
 }
 
 #[cfg(test)]
@@ -205,8 +206,8 @@ mod tests {
         let m = NormalManifold;
         let theta = NormalManifold::params(0.0, 1.0);
         let dc = DualConnections::compute(&m, &theta, -10.0, 10.0, 1000);
-        assert_eq!(dc.e_christoffel.nrows(), 2);
-        assert_eq!(dc.m_christoffel.nrows(), 2);
+        assert_eq!(dc.e_christoffel.len(), 2);
+        assert_eq!(dc.m_christoffel.len(), 2);
     }
 
     #[test]

@@ -6,44 +6,16 @@
 use crate::*;
 use nalgebra::DMatrix;
 
-/// Compute the natural gradient: G⁻¹ · ∇L
-///
-/// In Euclidean space, the steepest descent direction is -∇L.
-/// On the statistical manifold with Fisher metric G, the steepest descent is:
-///   -G⁻¹ ∇L
-///
-/// This respects the geometry of the probability simplex.
-pub fn natural_gradient(
-    fisher: &DMatrix<f64>,
-    euclidean_grad: &[f64],
-) -> Vec<f64> {
+/// `G^-1 grad`. All NaN if the shapes differ or `G` is singular.
+pub fn natural_gradient(fisher: &DMatrix<f64>, euclidean_grad: &[f64]) -> Vec<f64> {
     let n = euclidean_grad.len();
+    if fisher.shape() != (n, n) {
+        return vec![f64::NAN; n];
+    }
     let g = DVector::from_vec(euclidean_grad.to_vec());
-
-    // Try to invert Fisher matrix
     match fisher.clone().try_inverse() {
-        Some(g_inv) => {
-            let ng = g_inv * g;
-            ng.iter().cloned().collect()
-        }
-        None => {
-            // Regularize: G + εI
-            let eps = 1e-6;
-            let mut regularized = fisher.clone();
-            for i in 0..n {
-                regularized[(i, i)] += eps;
-            }
-            match regularized.try_inverse() {
-                Some(g_inv) => {
-                    let ng = g_inv * g;
-                    ng.iter().cloned().collect()
-                }
-                None => {
-                    // Fallback: scale by 1/diagonal
-                    (0..n).map(|i| euclidean_grad[i] / (fisher[(i, i)] + eps)).collect()
-                }
-            }
-        }
+        Some(g_inv) => (g_inv * g).iter().copied().collect(),
+        None => vec![f64::NAN; n],
     }
 }
 
@@ -57,6 +29,9 @@ pub fn natural_gradient_step(
 ) -> ManifoldPoint {
     let fisher = manifold.fisher_information(theta);
     let nat_grad = natural_gradient(&fisher, euclidean_grad);
+    if theta.dim() != nat_grad.len() {
+        return ManifoldPoint::new(vec![f64::NAN; theta.dim()]);
+    }
     let new_theta: Vec<f64> = theta
         .theta
         .iter()
@@ -72,14 +47,21 @@ pub fn riemannian_gradient_norm(
     grad: &[f64],
 ) -> f64 {
     let n = grad.len();
-    let _g = DVector::from_vec(grad.to_vec());
+    if fisher.shape() != (n, n) {
+        return f64::NAN;
+    }
     let mut quad = 0.0;
     for i in 0..n {
         for j in 0..n {
             quad += grad[i] * fisher[(i, j)] * grad[j];
         }
     }
-    quad.max(0.0).sqrt()
+    // Rounding may leave a tiny negative; NaN must stay NaN.
+    if quad < 0.0 && quad > -1e-12 {
+        0.0
+    } else {
+        quad.sqrt()
+    }
 }
 
 /// Compute the KL divergence gradient approximation.
@@ -89,6 +71,9 @@ pub fn kl_gradient_approx(
     theta: &ManifoldPoint,
     theta_ref: &ManifoldPoint,
 ) -> Vec<f64> {
+    if theta.dim() != theta_ref.dim() || fisher.shape() != (theta.dim(), theta.dim()) {
+        return vec![f64::NAN; theta.dim()];
+    }
     let diff: Vec<f64> = theta
         .theta
         .iter()

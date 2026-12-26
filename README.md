@@ -4,11 +4,12 @@
 
 [![Rust](https://img.shields.io/badge/rust-2021-orange.svg)](https://www.rust-lang.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-118-green.svg)]()
+
+A small special case: a handful of parametric families (Normal, categorical, Poisson, exponential, Beta, Gamma) with finite-difference or midpoint numerics. Nothing here proves Chentsov's theorem, computes general geodesics, or returns the full Riemann tensor. Unsupported cases give NaN.
 
 ## What This Does
 
-This crate treats agent belief spaces as **statistical manifolds** — Riemannian manifolds where the metric is the Fisher information matrix. Learning becomes geodesic motion on this manifold, and the curvature of belief space determines how hard learning is.
+This crate treats agent belief spaces as **statistical manifolds** — Riemannian manifolds where the metric is the Fisher information matrix. Learning can then be studied as motion on this manifold.
 
 The crate provides:
 
@@ -17,15 +18,13 @@ The crate provides:
 - **Natural gradient descent** — steepest descent that respects the geometry of belief space
 - **Amari's α-connections** — a family of connections that includes the exponential (e-) and mixture (m-) connections
 - **Chentsov's theorem** — the Fisher metric is the *unique* invariant metric on the probability simplex
-- **Curvature-aware learning rates** — positive curvature = easy learning, negative = hard
-
-**118 tests** cover every module from manifold construction through curvature-adaptive learning.
+- **Curvature-aware learning rates** — a heuristic: take smaller steps where the space is more curved
 
 ## Key Idea
 
 Standard gradient descent treats all parameter directions equally. But on the probability simplex, moving 0.01 in probability mass from a low-probability event to a high-probability event is *not* the same as the reverse. The **Fisher information metric** captures this asymmetry:
 
-```
+```text
 g_ij(θ) = E[∂ᵢ log p(x;θ) · ∂ⱼ log p(x;θ)]
 ```
 
@@ -68,13 +67,14 @@ let theta = NormalManifold::params(2.0, 0.5);  // current belief
 let grad = vec![1.0, -0.5];                      // Euclidean gradient
 let new_theta = natural_gradient_step(&manifold, &theta, &grad, 0.1);
 
-// Check curvature of belief space
-let K = scalar_curvature(&manifold, &theta, 1e-5);
+// Curvature of belief space: the Normal family has R = -1
+let k = scalar_curvature(&manifold, &theta);
+assert!((k + 1.0).abs() < 1e-4);
 
 // Jeffreys prior (uniform in Fisher metric): π(θ) ∝ √det(g)
 let log_prior = JeffreysPrior::log_unnormalized(&manifold, &theta);
 
-// Chentsov's theorem: verify Fisher metric is the unique invariant metric
+// Is a candidate metric a multiple of the Fisher metric?
 let candidate = 2.0 * fisher.clone();  // scaled Fisher
 assert!(verify_chentsov(&fisher, &candidate, 1e-10));  // proportional → passes
 
@@ -97,9 +97,13 @@ agent.natural_gradient_update(&manifold, &grad);
 | Manifold | Parameterization | Dimension |
 |----------|-----------------|-----------|
 | `NormalManifold` | θ = (μ, log σ) | 2 |
+| `DiagonalNormalManifold` | means, then log σ (density only for k = 1) | 2k |
+| `CategoricalManifold` | logits, last class fixed at 0 | k - 1 |
+| `ExponentialManifold`, `PoissonManifold` | log λ | 1 |
+| `BetaManifold`, `GammaManifold` | (log α, log β) | 2 |
 | More can be added by implementing `StatisticalManifold` | | |
 
-```rust
+```text
 pub trait StatisticalManifold: Send + Sync {
     fn dimension(&self) -> usize;
     fn pdf(&self, x: f64, theta: &ManifoldPoint) -> f64;
@@ -124,26 +128,26 @@ pub trait StatisticalManifold: Send + Sync {
 
 The Fisher-Rao distance is the geodesic distance under the Fisher metric:
 
-```
+```text
 d_FR(θ₁, θ₂) = inf ∫ √(θ̇ᵀ g(θ) θ̇) dt
 ```
 
 | Function | Description |
 |----------|-------------|
-| `normal_fisher_rao(μ₁, σ₁, μ₂, σ₂)` | **Closed form** for Normal distributions: `√2 · arccos(√(2σ₁σ₂/(σ₁²+σ₂²)) · exp(-(Δμ)²/(4(σ₁²+σ₂²))))` |
-| `fisher_rao_numerical(manifold, θ₁, θ₂, n_segments)` | Numerical approximation for arbitrary manifolds |
+| `normal_fisher_rao(μ₁, σ₁, μ₂, σ₂)` | **Closed form** for Normal distributions: `√2 · arccosh(1 + (Δμ²/2 + Δσ²)/(2σ₁σ₂))` |
+| `fisher_rao_numerical(manifold, θ₁, θ₂, n_segments)` | Length of the straight line in θ: an upper bound |
 
 ### `natural_gradient` — Natural Gradient Descent
 
 The natural gradient is the steepest descent direction in the Fisher metric:
 
-```
+```text
 ∇̃L = G⁻¹ ∇L
 ```
 
 | Function | Description |
 |----------|-------------|
-| `natural_gradient(fisher, euclidean_grad)` | Compute G⁻¹∇L (with regularization fallback) |
+| `natural_gradient(fisher, euclidean_grad)` | Compute G⁻¹∇L (NaN if G is singular) |
 | `natural_gradient_step(manifold, θ, grad, lr)` | Single descent step: `θ' = θ - η·G⁻¹∇L` |
 | `riemannian_gradient_norm(fisher, grad)` | √(gᵀ G g) — true gradient magnitude |
 
@@ -151,7 +155,7 @@ The natural gradient is the steepest descent direction in the Fisher metric:
 
 A one-parameter family of affine connections on the statistical manifold:
 
-```
+```text
 Γ^α_{ij,k} = E[(∂ᵢ∂ⱼ l + (1-α)/2 · ∂ᵢl · ∂ⱼl) · ∂ₖl]
 ```
 
@@ -163,15 +167,15 @@ A one-parameter family of affine connections on the statistical manifold:
 
 | Function | Description |
 |----------|-------------|
-| `alpha_christoffel_first_kind(manifold, θ, α, ...)` | Christoffel symbols Γ_{ij,k} for given α |
-| `alpha_christoffel_second_kind(manifold, θ, α, ...)` | Raised-index symbols Γ^k_{ij} |
+| `alpha_christoffel_first_kind(manifold, θ, α, ...)` | Γ_{ij,k} as `out[k][(i, j)]` |
+| `alpha_christoffel_second_kind(fisher, first_kind)` | Raised-index symbols Γ^k_{ij} |
 
 ### `dual_connections` — e-connection / m-connection Duality
 
 The e-connection and m-connection are **dual** with respect to the Fisher metric:
 
-```
-∂_k g_{ij} = Γ^{(e)}_{ij,k} + Γ^{(m)}_{ij,k}
+```text
+∂_k g_{ij} = Γ^{(e)}_{ki,j} + Γ^{(m)}_{kj,i}
 ```
 
 | Type/Method | Description |
@@ -184,21 +188,18 @@ The e-connection and m-connection are **dual** with respect to the Fisher metric
 
 | Function | Description |
 |----------|-------------|
-| `riemann_curvature(manifold, θ, eps)` | Riemann curvature tensor (numerical) |
-| `ricci_curvature(manifold, θ, eps)` | Ricci curvature (trace of Riemann) |
-| `scalar_curvature(manifold, θ, eps)` | Scalar curvature (trace of Ricci) |
-| `sectional_curvature(manifold, θ, v, w, eps)` | Sectional curvature in a 2-plane |
+| `riemann_curvature(manifold, θ, eps)` | Ricci tensor with one index raised, R^i_k (numerical; despite the name) |
+| `scalar_curvature(manifold, θ)` | Scalar curvature R |
+| `ricci_curvature_direction(manifold, θ, v)` | Ric(v,v) / g(v,v) |
+| `sectional_curvature(..)` | Not supported: always NaN |
 
-**Interpretation**:
-- Positive curvature → beliefs converge easily (the space "closes in")
-- Negative curvature → beliefs diverge (the space "opens up")
-- Zero curvature → flat (exponential families in natural parameters)
+Sign convention: a sphere is positive. The Normal family has R = −1. The categorical simplex with 3 classes is part of a sphere of radius 2, with R = 1/2.
 
 ### `jeffreys_prior` — Jeffreys Prior
 
 The unique reparameterization-invariant prior:
 
-```
+```text
 π(θ) ∝ √det(g(θ))
 ```
 
@@ -215,22 +216,21 @@ The Fisher information metric is the **unique** Riemannian metric on the statist
 | Function | Description |
 |----------|-------------|
 | `verify_chentsov(fisher, candidate, tol)` | Check if a candidate metric is proportional to Fisher |
-| `MarkovMorphism` | A row-stochastic matrix representing a coarse-graining map |
+| `MarkovMorphism` | A column-stochastic matrix acting on probability vectors |
 | `MarkovMorphism::merge_categories(n, i, j)` | Merge two categories into one |
-| `pullback_metric(morphism, metric)` | Pull back a metric through a Markov morphism |
-| `verify_invariance(fisher, morphism, tol)` | Check invariance under a specific morphism |
+| `.verify_fisher_invariance(fisher)` | True only for permutations; other maps are not tested |
 
 ### `monotonicity` — Information Monotonicity
 
 Coarse-graining (data processing) can only reduce Fisher information:
 
-```
+```text
 g_coarse ≤ g_full  (in Loewner order)
 ```
 
 | Function | Description |
 |----------|-------------|
-| `verify_monotonicity(g_full, g_coarse)` | Check the monotonicity inequality |
+| `verify_monotonicity(g_full, g_coarse)` | Compare traces, and Loewner order when sizes match |
 | `coarse_grain_categorical(n, groups, probs)` | Aggregate categories |
 | `fisher_coarse_grained(n, groups, probs)` | Fisher info after coarse-graining |
 
@@ -242,9 +242,9 @@ g_coarse ≤ g_full  (in Loewner order)
 | `.with_adaptive_lr()` | Enable curvature-adaptive learning rates |
 | `.natural_gradient_update(manifold, grad)` | Single natural gradient step |
 | `.trajectory` | History of belief states |
-| `.distance_traveled` | Cumulative Fisher-Rao distance |
+| `.distance_traveled` | Sum of step lengths in the local Fisher metric |
 
-Curvature-adaptive learning: increase step size where curvature is positive (easy learning), decrease where negative (hard learning).
+Curvature-adaptive learning divides the rate by 1 + |R|. It is a heuristic.
 
 ## How It Works
 
@@ -254,12 +254,12 @@ Agent beliefs are probability distributions `p(x; θ)` parameterized by θ ∈ �
 
 ### 2. Compute the Fisher Metric
 
-```
+```text
 g_ij(θ) = E[∂ᵢ log p(x;θ) · ∂ⱼ log p(x;θ)]
 ```
 
 For Normal(μ, σ²) with θ = (μ, log σ):
-```
+```text
 g = [1/σ²  0]
     [0      2]
 ```
@@ -267,8 +267,8 @@ g = [1/σ²  0]
 ### 3. Measure Belief Distances with Fisher-Rao
 
 The geodesic distance between two beliefs is:
-```
-d_FR(θ₁, θ₂) = √2 · arccos(√(2σ₁σ₂/(σ₁²+σ₂²)) · exp(-(Δμ)²/(4(σ₁²+σ₂²))))
+```text
+d_FR = √2 · arccosh(1 + (Δμ²/2 + Δσ²) / (2σ₁σ₂))     (Normal family)
 ```
 
 This is **not** KL divergence (which is not symmetric and not a true metric).
@@ -276,7 +276,7 @@ This is **not** KL divergence (which is not symmetric and not a true metric).
 ### 4. Optimize with Natural Gradient
 
 Standard gradient descent treats all directions equally. Natural gradient:
-```
+```text
 θ_{t+1} = θ_t - η · G⁻¹(θ_t) · ∇L(θ_t)
 ```
 respects the geometry, giving faster and more stable convergence on curved manifolds.
@@ -284,9 +284,9 @@ respects the geometry, giving faster and more stable convergence on curved manif
 ### 5. Analyze Curvature
 
 Scalar curvature of the belief manifold:
-- K > 0: "sphere-like" — beliefs converge easily
-- K < 0: "saddle-like" — beliefs diverge, learning is hard
-- K = 0: flat — exponential families in natural parameters
+- R > 0: nearby geodesics close in (sphere-like)
+- R < 0: nearby geodesics spread (saddle-like)
+- R = 0: flat. A family that is flat for the e- or m-connection can still be curved in the Fisher metric
 
 ### 6. Use Jeffreys Prior for Bayesian Agents
 
@@ -298,7 +298,7 @@ The Jeffreys prior `π(θ) ∝ √det(g(θ))` is the unique prior that doesn't d
 
 For a parametric family {p(x;θ) : θ ∈ Θ ⊂ ℝⁿ}, the Fisher information matrix is:
 
-```
+```text
 g_ij(θ) = ∫ ∂ᵢ log p(x;θ) · ∂ⱼ log p(x;θ) · p(x;θ) dx
          = -E[∂ᵢ∂ⱼ log p(x;θ)]
 ```
@@ -318,7 +318,7 @@ This is a profound uniqueness result: there is literally no other consistent cho
 
 The α-connection interpolates between three fundamental connections:
 
-```
+```text
 Γ^α_{ij,k} = E[(∂ᵢ∂ⱼl + (1-α)/2 · ∂ᵢl · ∂ⱼl) · ∂ₖl]
 ```
 
@@ -326,13 +326,13 @@ The α-connection interpolates between three fundamental connections:
 - α = -1 (m-connection): flat for mixture families; mixture parameters are affine coordinates
 - α = 0 (Levi-Civita): the unique metric-compatible, torsion-free connection
 
-The e-connection and m-connection are **dual**: `∂_k g_{ij} = Γ^{(e)}_{ij,k} + Γ^{(m)}_{ij,k}`.
+The e-connection and m-connection are **dual**: `∂_k g_{ij} = Γ^{(e)}_{ki,j} + Γ^{(m)}_{kj,i}`.
 
 ### Natural Gradient (Amari, 1998)
 
 The steepest descent direction on a Riemannian manifold (M, g) is:
 
-```
+```text
 ∇̃f = G⁻¹∇f
 ```
 
@@ -340,7 +340,7 @@ This follows from minimizing `df(v) = ∇f · v` subject to `||v||_g = 1`, i.e.,
 
 ### Jeffreys Prior
 
-```
+```text
 π(θ) ∝ √det(g(θ))
 ```
 
@@ -353,7 +353,7 @@ This is the volume density of the Fisher metric. It is:
 
 If T is a coarse-graining map (Markov kernel), then:
 
-```
+```text
 Fisher(Tθ) ≤ Fisher(θ)  (in Loewner order)
 ```
 
@@ -361,21 +361,25 @@ You cannot create information by processing data. This is the geometric version 
 
 ## Project Structure
 
-```
+```text
 src/
 ├── lib.rs              # Crate root: ManifoldPoint, StatisticalManifold trait, re-exports
-├── manifold.rs         # Concrete manifolds: NormalManifold
+├── manifold.rs         # Concrete manifolds
 ├── fisher_metric.rs    # Fisher information matrix computation and properties
 ├── fisher_rao.rs       # Fisher-Rao geodesic distance (closed form + numerical)
 ├── natural_gradient.rs # Natural gradient descent: G⁻¹∇L
 ├── alpha_connections.rs # Amari's α-connections (Christoffel symbols)
 ├── dual_connections.rs # e-/m-connection duality
-├── curvature.rs        # Riemann, Ricci, scalar curvature
+├── curvature.rs        # Ricci and scalar curvature
 ├── jeffreys_prior.rs   # Jeffreys prior: √det(g)
-├── chentsov.rs         # Chentsov's uniqueness theorem verification
+├── chentsov.rs         # Proportionality and Markov maps
 ├── monotonicity.rs     # Information monotonicity under coarse-graining
 └── agent_learning.rs   # BeliefAgent with natural gradient + adaptive learning rates
 ```
+
+## Version history
+
+See CHANGELOG.md and crates.io.
 
 ## License
 
